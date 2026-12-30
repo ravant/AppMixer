@@ -22,7 +22,7 @@ namespace AppMixer
         public float PeakLeft;
         public float PeakRight;
         public bool Active;        // has a running stream right now
-        public bool EverActive;    // has had one since the mixer started
+        public bool Quiet;         // not heard recently, so the window hides it
         public bool Listening;     // only captures the output (visualizers, recorders); makes no sound
         public bool Proven;        // has been heard making its own sound
         public long Order;
@@ -78,7 +78,7 @@ namespace AppMixer
         {
             public AppIdentity App;
             public List<Session> Sessions = new List<Session>();
-            public bool EverActive;
+            public long? LastSound;    // clock time in ms; null until first heard
             public bool Listening;
             public bool Proven;
             public long Order;
@@ -103,8 +103,14 @@ namespace AppMixer
         volatile bool stopping;
         volatile MixerState state = new MixerState();
 
-        /// <summary>Meters are skipped while the window is minimised, to stay out of a game's way.</summary>
-        public volatile bool MetersEnabled = true;
+        /// <summary>Set while the window is minimised: polls slowly to stay out of a game's way.</summary>
+        public volatile bool Background;
+
+        /// <summary>How long an app can be silent before its channel counts as quiet.</summary>
+        public volatile int QuietAfterMs = 30000;
+
+        const float Audible = 0.001f; // -60 dB
+        readonly Stopwatch clock = Stopwatch.StartNew();
 
         public MixerState State { get { return state; } }
 
@@ -184,7 +190,6 @@ namespace AppMixer
 
         void Run()
         {
-            Stopwatch clock = Stopwatch.StartNew();
             long nextScan = 0;
             while (!stopping)
             {
@@ -205,7 +210,7 @@ namespace AppMixer
                     Reset();
                     nextScan = clock.ElapsedMilliseconds + ScanMs;
                 }
-                wake.WaitOne(MetersEnabled ? 33 : 300);
+                wake.WaitOne(Background ? 300 : 33);
             }
             RunCommands();
             Reset();
@@ -484,7 +489,7 @@ namespace AppMixer
                 ChannelState m = new ChannelState();
                 m.Name = "Master";
                 m.Device = def.Name;
-                m.Active = m.EverActive = true;
+                m.Active = true;
                 def.Volume.GetMasterVolumeLevelScalar(out m.Volume);
                 def.Volume.GetMute(out m.Muted);
                 if (!m.Muted) { m.PeakLeft = def.PeakLeft; m.PeakRight = def.PeakRight; }
@@ -510,6 +515,9 @@ namespace AppMixer
                     if (!s.Active) continue;
                     anyActive = true;
                     allListening &= s.Listening;
+                    // Measured before volume and mute, so an app muted here still counts as playing
+                    // and its Mute button stays within reach.
+                    if (!s.Listening && Math.Max(s.PeakLeft, s.PeakRight) > Audible) c.LastSound = clock.ElapsedMilliseconds;
                 }
                 // With nothing running there is nothing to judge, so the last verdict stands.
                 if (anyActive) c.Listening = allListening;
@@ -538,8 +546,7 @@ namespace AppMixer
                 v.Listening = c.Listening;
                 v.Proven = c.Proven;
                 v.Active = anyActive && !c.Listening;
-                c.EverActive |= v.Active;
-                v.EverActive = c.EverActive;
+                v.Quiet = c.Listening || !c.LastSound.HasValue || clock.ElapsedMilliseconds - c.LastSound.Value > QuietAfterMs;
                 if (!onDefault && c.Sessions.Count > 0) v.Device = c.Sessions[0].Device.Name;
                 next.Channels.Add(v);
             }
@@ -569,7 +576,7 @@ namespace AppMixer
                 s.PeakLeft = s.PeakRight = 0f;
                 if (s.Active && s.Meter != null) active.Add(s);
             }
-            if (!MetersEnabled || (active.Count == 0 && !always)) return;
+            if (active.Count == 0 && !always) return;
 
             ReadPeaks(d.Meter, out d.PeakLeft, out d.PeakRight);
             foreach (Session s in active) ReadPeaks(s.Meter, out s.PeakLeft, out s.PeakRight);

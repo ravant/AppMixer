@@ -9,6 +9,7 @@ using System.Threading;
 using System.Windows;
 using System.Windows.Controls;
 using System.Windows.Controls.Primitives;
+using System.Windows.Input;
 using System.Windows.Interop;
 using System.Windows.Markup;
 using System.Windows.Media;
@@ -16,7 +17,7 @@ using System.Windows.Threading;
 
 [assembly: AssemblyTitle("App Mixer")]
 [assembly: AssemblyProduct("App Mixer")]
-[assembly: AssemblyVersion("1.0.1.0")]
+[assembly: AssemblyVersion("1.0.2.0")]
 [assembly: TargetFramework(".NETFramework,Version=v4.8", FrameworkDisplayName = ".NET Framework 4.8")]
 
 namespace AppMixer
@@ -153,7 +154,7 @@ namespace AppMixer
             timer.Start();
             saveTimer.Interval = TimeSpan.FromSeconds(1);
             saveTimer.Tick += delegate { saveTimer.Stop(); settings.Save(); };
-            StateChanged += delegate { engine.MetersEnabled = WindowState != WindowState.Minimized; };
+            StateChanged += delegate { engine.Background = WindowState == WindowState.Minimized; };
             Closing += delegate
             {
                 timer.Stop();
@@ -197,7 +198,7 @@ namespace AppMixer
             scroller.Focusable = false;
             scroller.Content = strips;
 
-            empty.Text = "Nothing is playing yet.\nStart a game, some music or a call and it will get its own channel here.";
+            empty.Text = "Nothing is playing.\nStart a game, some music or a call and it will get its own channel here.";
             empty.Foreground = Desk.TextQuiet;
             empty.FontSize = 14;
             empty.LineHeight = 20;
@@ -254,19 +255,24 @@ namespace AppMixer
             else if (master == null) masterHolder.Child = master = NewStrip(state.Master);
             else master.Update(state.Master);
 
+            // Channels must not come, go or shift under the mouse while it is holding a control.
+            bool busy = Mouse.Captured != null;
             HashSet<string> visible = new HashSet<string>();
             int hidden = 0, position = 0;
             foreach (ChannelState c in state.Channels)
             {
                 if (c.Proven ? settings.Listeners.Remove(c.Key) : c.Listening && settings.Listeners.Add(c.Key)) SaveSoon();
-                if (!c.EverActive || c.Listening)
-                {
-                    hidden++;
-                    if (!settings.ShowQuiet) continue;
-                }
-                visible.Add(c.Key);
                 ChannelStrip strip;
-                if (byKey.TryGetValue(c.Key, out strip)) strip.Update(c);
+                bool present = byKey.TryGetValue(c.Key, out strip);
+                if (c.Quiet)
+                {
+                    bool inUse = present && (busy || strip.IsMouseOver);
+                    if (!inUse) hidden++;
+                    if (!inUse && !settings.ShowQuiet) continue;
+                }
+                if (!present && busy) continue;
+                visible.Add(c.Key);
+                if (present) strip.Update(c);
                 else
                 {
                     strip = NewStrip(c);
@@ -286,7 +292,7 @@ namespace AppMixer
 
             foreach (string key in new List<string>(byKey.Keys))
             {
-                if (visible.Contains(key)) continue;
+                if (busy || visible.Contains(key)) continue;
                 strips.Children.Remove(byKey[key]);
                 byKey.Remove(key);
             }

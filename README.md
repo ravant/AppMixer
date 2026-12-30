@@ -1,6 +1,6 @@
 # App Mixer
 
-A small audio mixer for Windows that gives every app its own channel. Channels appear when an app starts playing sound and go away when it closes, so your game, music, stream and voice chat each get their own fader.
+A small audio mixer for Windows that gives every app its own channel. Channels appear when an app makes sound and go away when it closes or has been silent for 30 seconds, so your game, music, stream and voice chat each get their own fader.
 
 Each channel has:
 
@@ -23,7 +23,7 @@ You need 64-bit Windows 11. Download the exe from the [latest release](https://g
 | Double-click a fader | Back to 100 |
 | Double-click a pan knob | Back to centre |
 | Arrow keys, Page Up, Page Down | Adjust the focused control |
-| **Show silent apps** | Show apps that have not played anything yet, and apps that only listen to the output, such as visualizers and recorders |
+| **Show silent apps** | Show apps that have been silent for 30 seconds or have not played anything yet, and apps that only listen to the output, such as visualizers and recorders |
 | **Keep on top** | Keep the mixer above other windows |
 
 Pan settings and the window position are saved in `mixer-settings.txt` next to the exe. Windows remembers each app's volume.
