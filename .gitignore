@@ -1,0 +1,6 @@
+# Built by build.ps1
+*.exe
+*.pdb
+
+# Personal: window position and the paths of apps with saved pan
+mixer-settings.txt
