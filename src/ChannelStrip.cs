@@ -151,8 +151,8 @@ namespace AppMixer
             ShowPan();
             if (pan.IsEnabled != s.CanPan) { pan.IsEnabled = s.CanPan; pan.InvalidateVisual(); }
             if ((DateTime.UtcNow - lastMuteEdit).TotalMilliseconds > 400 && mute.IsChecked != s.Muted) mute.IsChecked = s.Muted;
-            string where = s.Device ?? "";
-            if (device.Text != where) { device.Text = where; device.ToolTip = where.Length > 0 ? "Playing on " + where : null; }
+            string where = s.Listening ? "Listening only" : s.Device ?? "";
+            if (device.Text != where) { device.Text = where; device.ToolTip = s.Listening ? "Captures the output but makes no sound of its own" : where.Length > 0 ? "Playing on " + where : null; }
             scribble.Opacity = s.Active ? 1 : 0.55;
             meter.Push(s.PeakLeft, s.PeakRight);
         }

@@ -23,6 +23,8 @@ namespace AppMixer
         public float PeakRight;
         public bool Active;        // has a running stream right now
         public bool EverActive;    // has had one since the mixer started
+        public bool Listening;     // only captures the output (visualizers, recorders); makes no sound
+        public bool Proven;        // has been heard making its own sound
         public long Order;
     }
 
@@ -45,6 +47,7 @@ namespace AppMixer
             public IAudioSessionManager2 Manager;
             public IAudioEndpointVolume Volume;
             public IAudioMeterInformation Meter;
+            public float PeakLeft, PeakRight;
         }
 
         class Session
@@ -59,13 +62,25 @@ namespace AppMixer
             public IntPtr Process;
             public bool Active;
             public bool Failed;
+            public bool Muted;
+            public float Level;
+            public float PeakLeft, PeakRight; // before volume and pan
+            public Channel Channel;
+            public int Score;                 // evidence of listening (+) or making sound (-)
+            public bool Listening;
+            public bool Proven;
         }
+
+        // What counts as evidence is in Judge. At about 30 samples a second these are 0.5 s and 1.5 s.
+        const int ListeningScore = 15, ProvenScore = -45;
 
         class Channel
         {
             public AppIdentity App;
             public List<Session> Sessions = new List<Session>();
             public bool EverActive;
+            public bool Listening;
+            public bool Proven;
             public long Order;
             // Values chosen in the mixer, so streams the app opens later match its fader.
             public float? WantVolume;
@@ -77,6 +92,7 @@ namespace AppMixer
         readonly Dictionary<string, Session> sessions = new Dictionary<string, Session>();
         readonly Dictionary<string, Channel> channels = new Dictionary<string, Channel>();
         readonly Dictionary<string, float> savedPans;
+        readonly HashSet<string> knownListeners;
         readonly Queue<Action> commands = new Queue<Action>();
         readonly AutoResetEvent wake = new AutoResetEvent(false);
         readonly Thread thread;
@@ -92,8 +108,9 @@ namespace AppMixer
 
         public MixerState State { get { return state; } }
 
-        public AudioEngine(IDictionary<string, float> pans)
+        public AudioEngine(IDictionary<string, float> pans, IEnumerable<string> listeners)
         {
+            knownListeners = new HashSet<string>(listeners, StringComparer.OrdinalIgnoreCase);
             savedPans = new Dictionary<string, float>(pans, StringComparer.OrdinalIgnoreCase);
             thread = new Thread(Run);
             thread.IsBackground = true;
@@ -382,6 +399,8 @@ namespace AppMixer
                 channels[app.Key] = c;
             }
             c.Sessions.Add(s);
+            s.Channel = c;
+            if (knownListeners.Contains(app.Key)) { s.Listening = true; s.Score = ListeningScore; }
 
             if (c.WantVolume.HasValue) s.Volume.SetMasterVolume(c.WantVolume.Value, ref context);
             if (c.WantMute.HasValue) s.Volume.SetMute(c.WantMute.Value, ref context);
@@ -458,6 +477,8 @@ namespace AppMixer
         {
             MixerState next = new MixerState();
             Device def = DefaultDevice();
+            foreach (Session s in sessions.Values) ReadSession(s);
+            foreach (Device d in devices.Values) ReadMeters(d, d == def);
             if (def != null)
             {
                 ChannelState m = new ChannelState();
@@ -466,7 +487,7 @@ namespace AppMixer
                 m.Active = m.EverActive = true;
                 def.Volume.GetMasterVolumeLevelScalar(out m.Volume);
                 def.Volume.GetMute(out m.Muted);
-                if (MetersEnabled && !m.Muted) ReadPeaks(def.Meter, ref m.PeakLeft, ref m.PeakRight, 1f, 1f);
+                if (!m.Muted) { m.PeakLeft = def.PeakLeft; m.PeakRight = def.PeakRight; }
                 next.Master = m;
             }
 
@@ -481,38 +502,43 @@ namespace AppMixer
                 v.Muted = true;
                 bool onDefault = false;
                 bool anyActive = false;
+                bool allListening = true;
                 foreach (Session s in c.Sessions)
                 {
-                    int st;
-                    if (s.Control.GetState(out st) != 0) { s.Failed = true; continue; }
-                    s.Active = st == 1;
-                    anyActive |= s.Active;
+                    if (s.Failed) continue;
+                    c.Proven |= s.Proven;
+                    if (!s.Active) continue;
+                    anyActive = true;
+                    allListening &= s.Listening;
                 }
+                // With nothing running there is nothing to judge, so the last verdict stands.
+                if (anyActive) c.Listening = allListening;
+                if (c.Proven) { c.Listening = false; knownListeners.Remove(c.App.Key); }
+                else if (c.Listening) knownListeners.Add(c.App.Key);
+
                 foreach (Session s in c.Sessions)
                 {
                     if (s.Failed) continue;
                     if (s.Device == def) onDefault = true;
-                    float volume;
-                    bool mute;
                     int count;
-                    if (s.Volume.GetMasterVolume(out volume) != 0 || s.Volume.GetMute(out mute) != 0) { s.Failed = true; continue; }
                     if (s.Channels != null && s.Channels.GetChannelCount(out count) == 0 && count >= 2) v.CanPan = true;
                     // Show the running stream's level; idle leftovers only count when nothing is running.
                     if (s.Active || !anyActive)
                     {
-                        v.Volume = Math.Max(v.Volume, volume);
-                        v.Muted &= mute;
+                        v.Volume = Math.Max(v.Volume, s.Level);
+                        v.Muted &= s.Muted;
                     }
-                    if (s.Active && MetersEnabled && !mute && s.Meter != null)
+                    if (s.Active && !s.Muted && !s.Listening)
                     {
                         // Session meters read the signal before volume and pan, so apply both here.
-                        float left = volume * Math.Min(1f, 1f - c.Pan);
-                        float right = volume * Math.Min(1f, 1f + c.Pan);
-                        ReadPeaks(s.Meter, ref v.PeakLeft, ref v.PeakRight, left, right);
+                        v.PeakLeft = Math.Max(v.PeakLeft, s.PeakLeft * s.Level * LeftGain(c.Pan));
+                        v.PeakRight = Math.Max(v.PeakRight, s.PeakRight * s.Level * RightGain(c.Pan));
                     }
                 }
-                c.EverActive |= anyActive;
-                v.Active = anyActive;
+                v.Listening = c.Listening;
+                v.Proven = c.Proven;
+                v.Active = anyActive && !c.Listening;
+                c.EverActive |= v.Active;
                 v.EverActive = c.EverActive;
                 if (!onDefault && c.Sessions.Count > 0) v.Device = c.Sessions[0].Device.Name;
                 next.Channels.Add(v);
@@ -521,8 +547,95 @@ namespace AppMixer
             state = next;
         }
 
-        static void ReadPeaks(IAudioMeterInformation meter, ref float left, ref float right, float leftGain, float rightGain)
+        static void ReadSession(Session s)
         {
+            int st;
+            if (s.Control.GetState(out st) != 0 || s.Volume.GetMasterVolume(out s.Level) != 0 || s.Volume.GetMute(out s.Muted) != 0)
+            {
+                s.Failed = true;
+                s.Active = false;
+                return;
+            }
+            s.Active = st == 1;
+        }
+
+        void ReadMeters(Device d, bool always)
+        {
+            d.PeakLeft = d.PeakRight = 0f;
+            List<Session> active = new List<Session>();
+            foreach (Session s in sessions.Values)
+            {
+                if (s.Device != d) continue;
+                s.PeakLeft = s.PeakRight = 0f;
+                if (s.Active && s.Meter != null) active.Add(s);
+            }
+            if (!MetersEnabled || (active.Count == 0 && !always)) return;
+
+            ReadPeaks(d.Meter, out d.PeakLeft, out d.PeakRight);
+            foreach (Session s in active) ReadPeaks(s.Meter, out s.PeakLeft, out s.PeakRight);
+
+            // Only compare readings taken from the same audio block.
+            float left, right;
+            ReadPeaks(d.Meter, out left, out right);
+            if (left == d.PeakLeft && right == d.PeakRight) Judge(d, active);
+        }
+
+        /// <summary>
+        /// Visualizers and recorders capture the output, and Windows gives them a session that looks just
+        /// like a player's. The tell is that their meter repeats the whole mix while other apps make the sound.
+        /// </summary>
+        static void Judge(Device d, List<Session> active)
+        {
+            float total = Math.Max(d.PeakLeft, d.PeakRight);
+            if (total < 0.003f || total > 0.98f) return; // silence and clipping both look like a match
+            float db;
+            float gain = d.Volume.GetMasterVolumeLevel(out db) == 0 ? (float)Math.Pow(10, db / 20) : 1f;
+
+            foreach (Session s in active)
+            {
+                if (s.Proven || s.Muted || s.Level < 0.02f || Math.Max(s.PeakLeft, s.PeakRight) < 0.003f) continue;
+                if (!RepeatsOutput(s, d, gain)) { s.Score--; }
+                else
+                {
+                    float others = 0f;
+                    bool tie = false;
+                    foreach (Session o in active)
+                    {
+                        if (o == s || o.Muted || o.Listening) continue;
+                        float level = Math.Max(o.PeakLeft, o.PeakRight) * o.Level;
+                        others += level;
+                        tie |= level > 0.003f && RepeatsOutput(o, d, gain);
+                    }
+                    // Two identical signals: one is copying the other, but this sample can't say which.
+                    if (tie) { if (s.Score < 0) s.Score++; }
+                    else if (others >= total * 0.5f) s.Score++;
+                    else if (others < total * 0.1f) s.Score--; // nobody else could be making this sound
+                }
+
+                s.Score = Math.Min(s.Score, ListeningScore);
+                if (s.Score == ListeningScore) s.Listening = true;
+                // Proof is final, so a real player can't blink in and out of the mixer.
+                if (s.Score <= ProvenScore) { s.Proven = true; s.Listening = false; }
+            }
+        }
+
+        static bool RepeatsOutput(Session s, Device d, float deviceGain)
+        {
+            // A capture is scaled by its own fader and pan and, on some devices, by the device volume.
+            float left = d.PeakLeft * s.Level * LeftGain(s.Channel.Pan);
+            float right = d.PeakRight * s.Level * RightGain(s.Channel.Pan);
+            return (Near(s.PeakLeft, left) && Near(s.PeakRight, right))
+                || (Near(s.PeakLeft, left * deviceGain) && Near(s.PeakRight, right * deviceGain));
+        }
+
+        static bool Near(float a, float b) { return Math.Abs(a - b) <= 0.0005f + 0.002f * b; }
+
+        static float LeftGain(float pan) { return Math.Min(1f, 1f - pan); }
+        static float RightGain(float pan) { return Math.Min(1f, 1f + pan); }
+
+        static void ReadPeaks(IAudioMeterInformation meter, out float left, out float right)
+        {
+            left = right = 0f;
             int count;
             if (meter.GetMeteringChannelCount(out count) != 0 || count < 1) return;
             float[] peaks = new float[count];
@@ -534,8 +647,8 @@ namespace AppMixer
                 if (side <= 0) l = Math.Max(l, peaks[i]);
                 if (side >= 0) r = Math.Max(r, peaks[i]);
             }
-            left = Math.Max(left, l * leftGain);
-            right = Math.Max(right, r * rightGain);
+            left = l;
+            right = r;
         }
 
         static float Clamp(float v, float min, float max) { return v < min ? min : v > max ? max : v; }

@@ -23,7 +23,7 @@ You need 64-bit Windows 11. Download the exe from the [latest release](https://g
 | Double-click a fader | Back to 100 |
 | Double-click a pan knob | Back to centre |
 | Arrow keys, Page Up, Page Down | Adjust the focused control |
-| **Show silent apps** | Show apps that have not played anything yet |
+| **Show silent apps** | Show apps that have not played anything yet, and apps that only listen to the output, such as visualizers and recorders |
 | **Keep on top** | Keep the mixer above other windows |
 
 Pan settings and the window position are saved in `mixer-settings.txt` next to the exe. Windows remembers each app's volume.

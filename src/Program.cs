@@ -16,7 +16,7 @@ using System.Windows.Threading;
 
 [assembly: AssemblyTitle("App Mixer")]
 [assembly: AssemblyProduct("App Mixer")]
-[assembly: AssemblyVersion("1.0.0.0")]
+[assembly: AssemblyVersion("1.0.1.0")]
 [assembly: TargetFramework(".NETFramework,Version=v4.8", FrameworkDisplayName = ".NET Framework 4.8")]
 
 namespace AppMixer
@@ -49,6 +49,7 @@ namespace AppMixer
     {
         readonly string file = Path.Combine(AppDomain.CurrentDomain.BaseDirectory, "mixer-settings.txt");
         public readonly Dictionary<string, float> Pans = new Dictionary<string, float>(StringComparer.OrdinalIgnoreCase);
+        public readonly HashSet<string> Listeners = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
         public bool OnTop;
         public bool ShowQuiet;
         public double? Left, Top, Height;
@@ -70,6 +71,7 @@ namespace AppMixer
                 else if (name == "left") Left = value;
                 else if (name == "top") Top = value;
                 else if (name == "height") Height = value;
+                else if (name.StartsWith("listens|")) Listeners.Add(name.Substring(8));
                 else if (name.StartsWith("pan|")) Pans[name.Substring(4)] = (float)Math.Max(-1, Math.Min(1, value));
             }
         }
@@ -83,6 +85,7 @@ namespace AppMixer
             if (Top.HasValue) Add(lines, "top", Top.Value);
             if (Height.HasValue) Add(lines, "height", Height.Value);
             foreach (KeyValuePair<string, float> p in Pans) Add(lines, "pan|" + p.Key, p.Value);
+            foreach (string key in Listeners) Add(lines, "listens|" + key, 1);
             try { File.WriteAllLines(file, lines.ToArray()); }
             catch (Exception) { } // read-only folder: the mixer still works, it just forgets
         }
@@ -128,7 +131,7 @@ namespace AppMixer
             footerStyle = (Style)theme["FooterToggle"];
             focusStyle = (Style)theme["DeskFocus"];
 
-            engine = new AudioEngine(settings.Pans);
+            engine = new AudioEngine(settings.Pans, settings.Listeners);
             Content = BuildLayout();
 
             SizeToContent = SizeToContent.Width;
@@ -255,7 +258,8 @@ namespace AppMixer
             int hidden = 0, position = 0;
             foreach (ChannelState c in state.Channels)
             {
-                if (!c.EverActive)
+                if (c.Proven ? settings.Listeners.Remove(c.Key) : c.Listening && settings.Listeners.Add(c.Key)) SaveSoon();
+                if (!c.EverActive || c.Listening)
                 {
                     hidden++;
                     if (!settings.ShowQuiet) continue;
